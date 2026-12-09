@@ -1,5 +1,5 @@
 #ifndef AppVersion
-  #define AppVersion "1.7.1"
+  #define AppVersion "1.7.2"
 #endif
 #ifndef AppIdentity
   #define AppIdentity "{{E07C5774-6B8F-45DF-A905-A416A7D4CB9C}"
