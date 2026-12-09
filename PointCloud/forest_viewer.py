@@ -36,6 +36,7 @@ class ForestCanvas(QWidget):
         self.show_ground = True
         self.show_labels = True
         self.normalized = False
+        self.edl = True
         self.color_mode = "instance"
         self.point_size = 2
         self.yaw, self.elevation = -35., 32.
@@ -142,6 +143,34 @@ class ForestCanvas(QWidget):
         xy += np.array([self.width() / 2, self.height() / 2]) + self.pan
         return xy, p @ depth, scale
 
+    @staticmethod
+    def _apply_edl(canvas, pixels, depth, strength=1.2):
+        """Screen-space Eye-Dome Lighting (Boucheny & Ribes / CloudCompare GL_EDL)."""
+        if len(pixels) < 16:
+            return
+        span = float(np.ptp(depth))
+        if span <= 1e-6:
+            return
+        height, width = canvas.shape[:2]
+        zbuf = np.full((height, width), np.nan, dtype=np.float32)
+        d_norm = ((depth - depth.min()) / span).astype(np.float32)
+        py, px = pixels[:, 1], pixels[:, 0]
+        zbuf[py, px] = d_norm
+        pad = np.pad(zbuf, 2, mode="constant", constant_values=np.nan)
+        acc = np.zeros((height, width), dtype=np.float32)
+        cnt = np.zeros((height, width), dtype=np.float32)
+        valid = np.isfinite(zbuf)
+        for dy, dx in ((-1, 0), (1, 0), (0, -1), (0, 1), (-2, -2), (-2, 2), (2, -2), (2, 2)):
+            nb = pad[2 + dy:2 + dy + height, 2 + dx:2 + dx + width]
+            both = valid & np.isfinite(nb)
+            if both.any():
+                diff = np.where(both, np.maximum(0.0, nb - zbuf), 0.0)
+                acc += diff
+                cnt += both
+        resp = np.where(cnt > 0, acc / np.maximum(cnt, 1.0), 0.0)
+        shade = np.clip(np.exp(-float(strength) * 14.0 * resp), 0.38, 1.0)
+        canvas[py, px] = (canvas[py, px].astype(np.float32) * shade[py, px, None]).astype(np.uint8)
+
     def _render(self):
         width, height = max(1, self.width()), max(1, self.height())
         canvas = np.empty((height, width, 3), dtype=np.uint8)
@@ -198,6 +227,8 @@ class ForestCanvas(QWidget):
             take = order[first]
             self._pixels, self._pixel_ids = pp[take], ii[take]
             canvas[self._pixels[:, 1], self._pixels[:, 0]] = cc[take]
+            if self.edl and not interacting:
+                self._apply_edl(canvas, self._pixels, dd[take], strength=0.9 if self.color_mode == "rgb" else 1.2)
             self._scale = scale
             if self.show_labels:
                 # Labels are projected from actual preview geometry, not guessed XY heights.
@@ -270,7 +301,8 @@ class ForestCanvas(QWidget):
         if event.buttons() & (Qt.RightButton | Qt.MiddleButton) or event.modifiers() & Qt.ShiftModifier:
             self.pan += (delta.x(), delta.y())
         else:
-            self.yaw += delta.x() * .4
+            # Front-facing point projects to x = -sin(yaw), so decreasing yaw turns it rightward with the cursor.
+            self.yaw -= delta.x() * .4
             self.elevation = float(np.clip(self.elevation + delta.y() * .4, -85, 90))
         self.invalidate()
 

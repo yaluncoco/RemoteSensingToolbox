@@ -126,6 +126,24 @@ class MetricsWorkflowTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "非负整数"):
             run_metrics(source, self.root, coordinates_in_metres=True)
 
+    def test_builtin_csf_runs_without_cloudcompare_on_unclassified_cloud(self):
+        source = synthetic_inventory(self.root, labeled=False, ground_class=False)
+        result = run_metrics(source, self.root, binary="", coordinates_in_metres=True)
+        summary = result["summary"]
+        self.assertEqual(summary["ground_method"], "builtin_numpy_CSF_flat")
+        self.assertEqual(summary["tree_count"], 2)
+        self.assertEqual(summary["accepted_dbh_count"], 2)
+        with (Path(result["output_directory"]) / "林业参数.csv").open(encoding="utf-8-sig") as f:
+            rows = list(csv.DictReader(f))
+        dbh = sorted(float(r["DBH_cm"]) for r in rows)
+        np.testing.assert_allclose(dbh, [30.0, 50.0], atol=0.5)
+        np.testing.assert_allclose([float(r["Height_m"]) for r in rows], [7.93, 7.93], atol=0.25)
+
+    def test_normalized_mode_warns_on_absolute_elevation(self):
+        source = synthetic_inventory(self.root, labeled=False, ground_class=False)
+        with self.assertRaisesRegex(ValueError, "疑似绝对高程"):
+            run_metrics(source, self.root, coordinates_in_metres=True, ground_mode="normalized")
+
 
 if __name__ == "__main__":
     unittest.main()

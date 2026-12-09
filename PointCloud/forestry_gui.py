@@ -30,7 +30,10 @@ STAGES = {
     "writing_full_resolution": "正在写入完整标注点云…", "validating_full_resolution": "正在逐点校验导出…",
     "indexing_tree_points": "正在建立单木索引…", "extracting_individual_trees": "正在逐树导出…",
     "writing_training": "正在导出逐点对齐的训练数据…",
-    "validating_training": "正在逐点读回校验训练标签…", "training_complete": "训练数据导出完成。",
+    "validating_training": "正在逐点读回校验训练标签…",
+    "tiling_model_dataset": "正在按滑窗切块并执行质检过滤…",
+    "writing_model_dataset": "正在写入并校验模型切片…",
+    "training_complete": "训练数据导出完成。",
     "complete": "导出与校验完成。",
 }
 

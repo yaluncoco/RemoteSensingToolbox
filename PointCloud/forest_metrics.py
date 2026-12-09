@@ -166,12 +166,23 @@ def area(points):
         return None
 
 
-def measure_tree(tree_id, points, heights, support_distances, origin, options, check=lambda: None, stem_center=None):
+def measure_tree(tree_id, points, heights, support_distances, origin, options, check=lambda: None,
+                 stem_center=None, gps_times=None):
     """Compute one row; points are grouped once by the workflow."""
     flags = []
     valid = np.isfinite(heights)
     p, h = points[valid], heights[valid]
-    row = dict(TreeID=int(tree_id), X=None, Y=None, Height_m=None, HeightMax_m=None,
+    z_top = float(points[:, 2].max() + origin[2]) if len(points) else None
+    z_base = float(np.median(p[:, 2] - h) + origin[2]) if len(p) else None
+    gps_time_s = None
+    if gps_times is not None and len(gps_times):
+        gt = np.asarray(gps_times, dtype=float)
+        finite_gt = gt[np.isfinite(gt)]
+        if len(finite_gt) and np.any(finite_gt != 0):
+            gps_time_s = float(np.median(finite_gt))
+    row = dict(TreeID=int(tree_id), X=None, Y=None, Z_Base_m=z_base, Z_Top_m=z_top,
+               Longitude_deg=None, Latitude_deg=None, RTK_CRS="", GPS_Time_s=gps_time_s,
+               Height_m=None, HeightMax_m=None,
                ClearBole_m=None, CrownBase_m=None, CrownLength_m=None, CrownRatio=None,
                CrownEW_m=None, CrownNS_m=None, CrownDiameter_m=None, CrownArea_m2=None,
                CrownVolume_m3=None, CrownSliceCoverage=None, StemVolume_m3=None,

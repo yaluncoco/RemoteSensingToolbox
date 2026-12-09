@@ -67,12 +67,22 @@ def check_training_gui(app, source=None, output_parent=None):
             result = window.result
             if not all(result["verification"].values()):
                 raise AssertionError("Training export verification failed")
-            # Also test NumPy -> TXT on the small fixture without rerunning engines.
+            # Also test NumPy -> TXT round trip and Pointcept model dataset export on the small fixture.
             if output_parent is None:
+                from PointCloud.forest_model_datasets import ModelExportOptions
                 numpy = export_training(result["directory"], parent / "转换 NumPy", "numpy", chunk_size=2)
                 text = export_training(numpy["directory"], parent / "转回 TXT", "txt", chunk_size=3)
                 if text["logical_content"] != result["logical_content"]:
                     raise AssertionError("TXT/NumPy round trip changed labels or coordinates")
+                ptv3 = export_training(
+                    source, parent / "pointcept_ptv3_fixture", "pointcept_ptv3",
+                    model_options=ModelExportOptions(
+                        model_format="pointcept_ptv3", quality_mode="ignore_flagged",
+                        tile_size=0.0, min_tile_points=2, min_instance_points=2, val_ratio=0.0,
+                    ),
+                )
+                if not all(ptv3["verification"].values()) or ptv3["exported_tree_instances"] != 1:
+                    raise AssertionError("Frozen Pointcept model dataset export or ReviewRequired filtering failed")
             return {"training": result, "gui_status": window.status.text(), "result_actions_enabled": True}
         finally:
             if window.worker is not None:

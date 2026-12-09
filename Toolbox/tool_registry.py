@@ -151,12 +151,13 @@ TOOLS: tuple[ToolSpec, ...] = (
         category="点云处理",
         group="林业功能",
         step=3,
-        summary="按需导出逐点对齐的 TXT 标签或转换 NumPy；可直接使用分割结果。",
+        summary="支持一键导出 Pointcept (PTv3)、ForestFormer3D、Mask3D、SoftGroup、MMDet3D、S3DIS 等主流 3D 实例分割数据集及无损 TXT/NumPy。",
         module_name="PointCloud.forestry_training_gui",
         class_name="TrainingWindow",
         project_dir=POINT_CLOUD_PROJECT_DIR,
         icon_name="SP_FileDialogDetailedView",
-        tags=("训练", "标签", "实例分割", "TXT", "NumPy", "格式转换", "点云训练数据转换"),
+        tags=("训练", "标签", "实例分割", "TXT", "NumPy", "格式转换", "点云训练数据转换",
+              "Pointcept", "PTv3", "ForestFormer3D", "SegmentAnyTree", "TreeLearn", "Mask3D", "OneFormer3D", "SoftGroup", "MMDetection3D", "S3DIS"),
     ),
 )
 

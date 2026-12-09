@@ -9,6 +9,7 @@ from PyQt5.QtWidgets import (QCheckBox, QFileDialog, QFormLayout, QGroupBox, QHB
 
 from PointCloud import cloudcompare
 from PointCloud.forest_metrics import MetricOptions
+from PointCloud.forest_rtk import CRS_PRESETS, parse_control_point_file, parse_crs_input
 from PointCloud.forestry_gui import NumberInput, IntegerInput, TerrainInput
 from Toolbox.task_support import bind_task
 from Toolbox.soft_widgets import SoftScrollArea
@@ -123,18 +124,36 @@ class ForestMetricsWindow(QWidget):
         self.label_edit.setPlaceholderText("留空自动识别 instance_id / TreeID；0 为未分配")
         form.addRow("编号字段", self.label_edit)
         self.ground_mode = TerrainInput()
-        self.ground_mode.addItem("自动：使用地面分类，否则调用 CSF", "auto")
+        self.ground_mode.addItem("自动：优先已有地面分类，否则内置 CSF（免 CloudCompare）", "auto")
+        self.ground_mode.addItem("内置纯 Python CSF 地面滤波（免 CloudCompare）", "builtin_csf")
+        self.ground_mode.addItem("调用外部 CloudCompare CSF 插件", "cloudcompare_csf")
         self.ground_mode.addItem("Z 已是离地高度（已完成地形归一化）", "normalized")
         form.addRow("地面处理", self.ground_mode)
-        note = QLabel("仅做格式转换的 normalized.laz 仍可能是绝对高程，应选择自动地面处理。")
+        note = QLabel("仅做格式转换的 normalized.laz 仍可能是绝对高程（如 30–60 m），应选择自动地面处理。")
         note.setWordWrap(True)
         form.addRow(note)
+        crs_row = QHBoxLayout()
+        self.crs_combo = TerrainInput()
+        self.crs_combo.setEditable(True)
+        for code, title in CRS_PRESETS:
+            self.crs_combo.addItem(title, code)
+        self.crs_combo.setCurrentIndex(0)
+        self.crs_combo.lineEdit().setPlaceholderText("留空自动识别，或输入 EPSG:4509 等")
+        crs_row.addWidget(self.crs_combo, 1)
+        cp_button = QPushButton("导入 ControlPoint.txt")
+        cp_button.setObjectName("secondaryButton")
+        cp_button.clicked.connect(self._choose_control_point)
+        crs_row.addWidget(cp_button)
+        form.addRow("RTK 坐标系", crs_row)
+        crs_note = QLabel("用于将 RTK 投影坐标换算为经纬度；未写入 CRS 的 GoSLAM 点云可选 EPSG:4509 或导入原始 ControlPoint.txt，留空则自动识别。")
+        crs_note.setWordWrap(True)
+        form.addRow(crs_note)
         saved = str(self.settings.value("forestry/cloudcompare_path", ""))
         detected = cloudcompare.find_binary(saved)
         self.binary_edit = QLineEdit(saved or (str(detected) if detected else ""))
         form.addRow("CloudCompare", self._path_row(self.binary_edit, "选择程序", self._choose_binary))
         self.binary_edit.editingFinished.connect(self._save_binary)
-        engine_note = QLabel("与单木分割共享程序路径。已有编号且含地面分类或已归一化的 LAS/LAZ 可独立处理；BIN 转换和无地面分类输入需要 CloudCompare。")
+        engine_note = QLabel("LAS / LAZ 输入已支持内置纯 Python CSF 地面滤波，无需安装 CloudCompare；仅 BIN 格式转换或显式选择外部 CloudCompare CSF 时需要。")
         engine_note.setWordWrap(True)
         form.addRow(engine_note)
         self.metres = QCheckBox("我确认 XYZ 单位为米")
@@ -307,6 +326,33 @@ class ForestMetricsWindow(QWidget):
         if path:
             self.output_edit.setText(path)
 
+    def _selected_crs(self):
+        idx = self.crs_combo.currentIndex()
+        text = self.crs_combo.currentText().strip()
+        if idx >= 0 and self.crs_combo.itemText(idx) == text:
+            return str(self.crs_combo.itemData(idx) or "")
+        return text
+
+    def _choose_control_point(self):
+        start = self.source_edit.text().strip()
+        path, _ = QFileDialog.getOpenFileName(
+            self, "选择 GoSLAM ControlPoint.txt", str(Path(start).parent) if start else "",
+            "文本文件 (*.txt);;所有文件 (*)",
+        )
+        if not path:
+            return
+        parsed = parse_control_point_file(path)
+        if not parsed:
+            QMessageBox.warning(self, "ControlPoint.txt 解析失败", "未在文件中识别到有效的投影坐标与 GPS 控制点。")
+            return
+        code = parsed["crs"]
+        idx = self.crs_combo.findData(code)
+        if idx >= 0:
+            self.crs_combo.setCurrentIndex(idx)
+        else:
+            self.crs_combo.setEditText(code)
+        self.status_label.setText(f"已从 ControlPoint.txt 校验识别 RTK 坐标系：{code}（误差 {parsed['control_point_error_m']:.4f} m）")
+
     def _start(self):
         if self.worker is not None or self.scene_worker is not None:
             return
@@ -318,12 +364,17 @@ class ForestMetricsWindow(QWidget):
                 raise ValueError("请选择输出文件夹。")
             if not self.metres.isChecked():
                 raise ValueError("请确认 XYZ 坐标单位为米。")
+            crs_value = self._selected_crs()
+            if crs_value:
+                parse_crs_input(crs_value)
             options = MetricOptions(**{name:edit.value() for name, edit in self.controls.items()}).validate()
         except ValueError as exc:
             QMessageBox.warning(self, "参数检查", str(exc))
             return
         self._save_binary()
         self.settings.setValue("metrics/output_parent", output)
+        if crs_value:
+            self.settings.setValue("metrics/fallback_crs", crs_value)
         self.result = self.output_directory = None
         self.folder_button.setEnabled(False)
         self.workspace.clear()
@@ -332,7 +383,7 @@ class ForestMetricsWindow(QWidget):
         self.worker = MetricsWorker(dict(source=source, output_parent=output, binary=self.binary_edit.text().strip(),
             coordinates_in_metres=True, mode=self.mode.currentData(), label_field=self.label_edit.text().strip(),
             ground_mode=self.ground_mode.currentData(), terrain=self.terrain.currentData(),
-            export_cloud=self.export_cloud.isChecked(), options=options))
+            export_cloud=self.export_cloud.isChecked(), crs=crs_value, options=options))
         self.worker.status_signal.connect(self._status)
         bind_task(self, "worker", self._finished)
         self.inputs.setEnabled(False)

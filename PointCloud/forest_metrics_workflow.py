@@ -15,7 +15,9 @@ from scipy.interpolate import LinearNDInterpolator
 from scipy.spatial import cKDTree, QhullError
 
 from PointCloud import cloudcompare as cli
+from PointCloud.forest_csf import csf_ground_filter
 from PointCloud.forest_metrics import MetricOptions, detect_stems, fit_circle, measure_tree
+from PointCloud.forest_rtk import detect_crs, parse_crs_input, project_to_lonlat
 from PointCloud.forestry_input import identify_input, normalize_input
 from PointCloud.forestry_io import fingerprint, read_cloud
 from PointCloud.forestry import save_json, prepare
@@ -32,7 +34,8 @@ METHODS = {
     "crown_volume": "integral of per-slice convex hull area; empty slices not filled; null if coverage <80%; m3",
     "stem_volume": "pi*(DBH_m/2)^2*Height_P99*user_form_factor; model estimate, not measured merchantable volume; m3",
     "partition": "existing positive IDs preserved, or exact XY nearest validated stem within maximum distance; ID 0 unassigned",
-    "ground": "median per occupied XY cell; linear triangulation, nearest fallback outside hull; support-distance cutoff",
+    "ground": "existing ground classification, or built-in pure-NumPy CSF cloth simulation (CloudCompare CSF optional); median per cell, linear triangulation, support-distance cutoff",
+    "rtk": "absolute X/Y/Z_Base/Z_Top preserved from source coordinates; WGS84 longitude/latitude converted only when CRS comes from LAS header, verified ControlPoint.txt or user input",
     "review": "automatic estimates need review; ReviewRequired marks detected quality issues and is not accuracy confidence",
 }
 
@@ -204,15 +207,17 @@ def _export(source, target, labels, heights, rows, check, notify):
 
 def run_metrics(source, output_parent, binary="", *, coordinates_in_metres=False,
                 mode="auto", label_field="", ground_mode="auto", terrain="FLAT",
-                export_cloud=True, options=None, cancelled=lambda: False, notify=lambda data: None):
-    """mode: auto/reuse/stems; ground_mode: auto/normalized. Never overwrite inputs."""
+                export_cloud=True, crs="", options=None, cancelled=lambda: False, notify=lambda data: None):
+    """mode: auto/reuse/stems; ground_mode: auto/builtin_csf/cloudcompare_csf/normalized. Never overwrite inputs."""
     options = (options or MetricOptions()).validate()
     if not coordinates_in_metres:
         raise ValueError("请确认 XYZ 单位为米。")
-    if mode not in ("auto", "reuse", "stems") or ground_mode not in ("auto", "normalized"):
+    if mode not in ("auto", "reuse", "stems") or ground_mode not in ("auto", "builtin_csf", "cloudcompare_csf", "normalized"):
         raise ValueError("无效的处理模式。")
     if terrain not in ("FLAT", "RELIEF", "SLOPE"):
         raise ValueError("无效的地形类型。")
+    if str(crs or "").strip():
+        parse_crs_input(crs)
     source = Path(source).expanduser().resolve(strict=True)
     if source.is_dir():
         source = (source/"forest_instances.laz").resolve(strict=True)
@@ -260,10 +265,15 @@ def run_metrics(source, output_parent, binary="", *, coordinates_in_metres=False
                 field = _label_field(header, label_field) if mode != "stems" else None
                 if mode == "reuse" and not field:
                     raise ValueError("未找到 instance_id / TreeID 编号字段。请先分割，或改用自动树干模式。")
+                rtk_info = detect_crs(source, header, explicit_crs=crs)
                 origin = np.asarray(header.mins).copy()
+                world_max = np.asarray(header.maxs).copy()
                 xyz, labels = array("xyz", "f8", (n, 3)), array("ids", "i8", (n,))
                 ground_mask = array("ground", "?", (n,))
                 names = set(header.point_format.dimension_names)
+                has_gps_dim = "gps_time" in names
+                gps_times = array("gps_time", "f8", (n,)) if has_gps_dim else None
+                gps_min, gps_max, gps_nonzero = np.inf, -np.inf, False
                 cursor = 0
                 for chunk in reader.chunk_iterator(CHUNK):
                     check()
@@ -280,7 +290,28 @@ def run_metrics(source, output_parent, binary="", *, coordinates_in_metres=False
                     else:
                         labels[cursor:end] = 0
                     ground_mask[cursor:end] = (np.asarray(chunk.semantic_id) == 1) if "semantic_id" in names else np.asarray(chunk.classification) == 2
+                    if gps_times is not None:
+                        gt = np.asarray(chunk.gps_time, dtype="f8")
+                        gps_times[cursor:end] = gt
+                        finite_gt = gt[np.isfinite(gt)]
+                        if len(finite_gt) and np.any(finite_gt != 0):
+                            gps_nonzero = True
+                            gps_min = min(gps_min, float(finite_gt.min()))
+                            gps_max = max(gps_max, float(finite_gt.max()))
                     cursor = end
+            rtk_summary = {
+                "crs": rtk_info["crs"],
+                "crs_name": rtk_info["crs_name"],
+                "crs_source": rtk_info["crs_source"],
+                "has_gps_time": bool(gps_nonzero),
+                "gps_time_min_s": float(gps_min) if gps_nonzero else None,
+                "gps_time_max_s": float(gps_max) if gps_nonzero else None,
+                "bounds_world_min": origin.tolist(),
+                "bounds_world_max": world_max.tolist(),
+            }
+            if "control_point_file" in rtk_info:
+                rtk_summary["control_point_file"] = rtk_info["control_point_file"]
+                rtk_summary["control_point_error_m"] = rtk_info["control_point_error_m"]
             stage("ground")
             heights, distances = array("height", "f4", (n,)), array("distance", "f4", (n,))
             if ground_mode == "normalized":
@@ -290,13 +321,13 @@ def run_metrics(source, output_parent, binary="", *, coordinates_in_metres=False
                     heights[start:start+CHUNK] = xyz[start:start+CHUNK, 2]+origin[2]
                     distances[start:start+CHUNK] = 0
             else:
-                if np.count_nonzero(ground_mask) >= 3:
+                if ground_mode == "auto" and np.count_nonzero(ground_mask) >= 3:
                     ground = xyz[ground_mask]
                     ground_method = "semantic_id=1" if "semantic_id" in names else "LAS_classification=2"
-                else:
+                elif ground_mode == "cloudcompare_csf":
                     capability = cli.probe(binary, cancelled, required=("CSF",))
                     if not capability["available"]:
-                        raise ValueError("原始点云没有地面分类，所选 CloudCompare 必须提供 CSF 插件。")
+                        raise ValueError("所选 CloudCompare 必须提供 CSF 插件；或改用“自动 / 内置 CSF”模式免 CloudCompare 运行。")
                     save_json(root/"engine.json", capability)
                     with cli.execution(capability["binary"], cancelled, notify):
                         ground_root = root/"ground"
@@ -307,6 +338,14 @@ def run_metrics(source, output_parent, binary="", *, coordinates_in_metres=False
                         save_json(root/"csf-run.json", run)
                         ground = read_cloud(ground_root/"sample_local_ground_points.ply").xyz
                     ground_method = "CloudCompare_CSF_on_0.2m_sample"
+                else:
+                    csf_mask, csf_info = csf_ground_filter(
+                        xyz, resolution=options.ground_cell, threshold=0.3,
+                        iterations=500, terrain=terrain, check=check,
+                    )
+                    save_json(root/"csf-builtin.json", csf_info)
+                    ground = xyz[csf_mask]
+                    ground_method = f"builtin_numpy_CSF_{terrain.lower()}"
                 ground, tree, linear = _ground_model(ground, options)
                 for start in range(0, n, CHUNK):
                     check()
@@ -323,7 +362,14 @@ def run_metrics(source, output_parent, binary="", *, coordinates_in_metres=False
             stage("stems" if not field else "grouping")
             diagnostics = {}
             if not field:
-                seeds = detect_stems(xyz, heights, options, check)
+                try:
+                    seeds = detect_stems(xyz, heights, options, check)
+                except ValueError as exc:
+                    if ground_mode == "normalized" and origin[2] > 10.0:
+                        raise ValueError(
+                            f"{exc}（注意：输入 Z 最小值约 {origin[2]:.1f} m，疑似绝对高程而非归一化离地高度，请改用“自动”地面处理）"
+                        ) from exc
+                    raise
                 candidate_count = len(seeds)
                 breast = np.flatnonzero(np.isfinite(heights) & (np.abs(heights-options.breast_height) <= options.dbh_band/2))
                 index = cKDTree(xyz[breast, :2])
@@ -372,16 +418,23 @@ def run_metrics(source, output_parent, binary="", *, coordinates_in_metres=False
                 check()
                 selected = order[start:start+count]
                 rows.append(measure_tree(tree_id, xyz[selected], heights[selected], distances[selected], origin, options, check,
-                                         stem_center=seeds[int(tree_id)-1] if not field else None))
+                                         stem_center=seeds[int(tree_id)-1] if not field else None,
+                                         gps_times=gps_times[selected] if (gps_times is not None and gps_nonzero) else None))
                 notify({"stage":"measuring", "trees":i+1, "total":len(ids)})
             del valid_ids, order
+            if rtk_info["crs"]:
+                lons, lats = project_to_lonlat([r["X"] for r in rows], [r["Y"] for r in rows], rtk_info["crs"])
+                for row, lon, lat in zip(rows, lons, lats):
+                    row["Longitude_deg"] = lon
+                    row["Latitude_deg"] = lat
+                    row["RTK_CRS"] = rtk_info["crs"]
             summary = dict(tree_count=len(rows), accepted_dbh_count=sum(r["DBH_cm"] is not None for r in rows),
                            flagged_count=sum(r["ReviewRequired"] for r in rows), source_points=int(n),
                            assigned_points=int(np.count_nonzero(labels)), ground_supported_points=int(np.isfinite(heights).sum()),
                            mode="reuse" if field else "stems", label_field=field, ground_method=ground_method,
                            parameters=asdict(options), methods=METHODS, diagnostics=diagnostics,
                            source=str(source), source_sha256=before, working_origin=origin.tolist(),
-                           terrain=terrain, all_results_require_review=True)
+                           rtk=rtk_summary, terrain=terrain, all_results_require_review=True)
             stage("writing")
             _tables_and_plot(root, rows, summary)
             if export_cloud:

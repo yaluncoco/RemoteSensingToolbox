@@ -8,9 +8,11 @@ Windows 桌面工具，集中处理遥感影像、矢量标签、VOC 数据集�
 
 在[本项目 GitHub Release 的 Assets](https://github.com/yaluncoco/RemoteSensingToolbox/releases/latest) 中直接下载：
 
-- `RemoteSensingToolbox-1.7.1-windows-x64-setup.exe`：Windows 10/11 64 位安装包，安装到当前用户目录，无需管理员权限。
-- `RemoteSensingToolbox-1.7.1-windows-x64-portable.zip`：便携版，完整解压后运行 `RemoteSensingToolbox.exe`。
-- `SHA256SUMS.txt`：下载文件的 SHA-256 校验值。
+- `RemoteSensingToolbox-1.7.1-20261209-windows-x64-setup.exe`：Windows 10/11 64 位安装包，安装到当前用户目录，无需管理员权限。
+- `RemoteSensingToolbox-1.7.1-20261209-windows-x64-portable.zip`：便携版，完整解压后运行 `RemoteSensingToolbox.exe`。
+- `SHA256SUMS-20261209.txt`：以上两个 12 月 9 日构建文件的 SHA-256 校验值。
+
+12 月 9 日构建沿用 `v1.7.1`；已安装该版本的用户请手动下载带 `20261209` 的文件，应用内更新不会提示同版本更新。不带日期的附件和 `v1.7.1` 标签仍对应 11 月 28 日的原版。
 
 每个正式版本在本项目 Release 的 Assets 中提供安装包、便携包、校验文件和验证报告；v1.5.0 起软件内更新也使用本项目。原独立发行仓库目前不可用，旧版若检查更新失败，请手动下载本版安装包升级一次。
 
@@ -48,6 +50,14 @@ v1.4.1 修复了 v1.4.0 安装版在 SVG 绘图阶段失败的问题，已用安
 操作说明统一放在本仓库：[快速开始](Toolbox/quick_start.md) 介绍各工具的操作流程和输出特点，[完整使用手册](遥感点云工具箱_使用与维护手册.md) 提供详细参数。
 
 ## 本版改进
+
+**v1.7.1（2026-12-09）**
+
+- 在林业工作台点选单木可查看、复制 RTK 坐标。支持从 LAS/LAZ 文件头识别坐标系，也可手动指定或导入 GoSLAM 的 `ControlPoint.txt`。
+- 从 LAS/LAZ 提取林业参数时，自动模式先用已有地面分类，没有时使用内置 CSF，无需另装 CloudCompare。BIN 转换、外部 CSF 和 TreeIso 单木分割仍需要 CloudCompare。
+- 在训练数据导出窗口或林业工作台，可将结果按 Pointcept、FOR-instance、TreeLearn、Mask3D、SoftGroup、MMDetection3D、S3DIS 七种格式组织，并选择如何处理需要复核的树。
+
+**此前版本**
 
 - v1.7.1 统一林业、点云与图像工具的下拉框：圆角边框、清晰的线条箭头、柔和的选中/悬停效果，以及可滚动的展开列表；长选项自动加宽，禁用选项明确区分。保留键盘选择和原有滚轮防误改行为，详见 [验证记录](docs/VALIDATION-1.7.1.md)。
 - 将三个林业工具收纳到 **点云处理 → 林业功能**，按 **01 单木分割 → 02 林业参数提取 → 03 训练数据导出 / 转换** 排列。训练导出可直接接分割结果，不要求先提取参数。

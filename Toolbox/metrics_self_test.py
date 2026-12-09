@@ -112,6 +112,8 @@ def check_metrics_gui(app, binary="", source=None, output_parent=None, raw=False
                 tree_id = int(rows[0]["TreeID"])
                 workspace = window.workspace
                 workspace.select_tree(tree_id)
+                if "EPSG:32650" not in workspace.detail_labels["RTK_CRS"].text() or "° E" not in workspace.detail_labels["Longitude_deg"].text():
+                    raise AssertionError("Frozen RTK CRS or geographic conversion failed: " + workspace.detail_labels["RTK_CRS"].text())
                 workspace.show_instance()
                 deadline = time.monotonic() + 60
                 while window.scene_worker is not None:

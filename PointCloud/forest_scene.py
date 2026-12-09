@@ -11,6 +11,7 @@ import laspy
 import numpy as np
 
 from PointCloud.cloudcompare import SegmentationCancelled
+from PointCloud.forest_rtk import detect_crs
 
 CHUNK = 500_000
 PREVIEW_LIMIT = 200_000
@@ -79,9 +80,32 @@ def save_scene(root, source, xyz, labels, heights, origin, rows, summary, check)
                     preview="scene_preview.npz", preview_sha256=_hash(root / "scene_preview.npz", check),
                     point_count=len(labels), label_field=summary.get("export_fields", {}).get("metric_tree_id"),
                     height_field=summary.get("export_fields", {}).get("metric_height"),
-                    preview_points=len(selected), origin=np.asarray(origin).tolist())
+                    preview_points=len(selected), origin=np.asarray(origin).tolist(),
+                    rtk=summary.get("rtk"))
     _json(root / "scene.json", manifest)
     summary["scene"] = {"preview_points": len(selected), "full_resolution_points": len(labels)}
+
+
+def _resolve_rtk(root, summary, manifest):
+    rtk = dict(summary.get("rtk") or manifest.get("rtk") or {})
+    if not rtk.get("crs"):
+        cloud_path = (root / manifest["cloud"]).resolve() if manifest.get("cloud") else None
+        source_hint = summary.get("source")
+        probe_path = Path(source_hint) if source_hint and Path(source_hint).exists() else cloud_path
+        header = None
+        if cloud_path and cloud_path.is_file():
+            try:
+                with laspy.open(cloud_path) as reader:
+                    header = reader.header
+            except Exception:
+                header = None
+        detected = detect_crs(probe_path, header)
+        if detected["crs"] or not rtk:
+            rtk.update({k: v for k, v in detected.items() if k != "crs_wkt"})
+    rtk.setdefault("crs", "")
+    rtk.setdefault("crs_name", "")
+    rtk.setdefault("crs_source", "unknown")
+    return rtk
 
 
 def load_scene(directory, cancelled=lambda: False, notify=lambda data: None):
@@ -149,7 +173,8 @@ def load_scene(directory, cancelled=lambda: False, notify=lambda data: None):
     known = set(int(r["TreeID"]) for r in rows)
     if set(np.unique(scene["ids"])) - known - {0}:
         raise ValueError("点云实例与参数表编号不一致。")
-    scene.update(root=str(root), rows=rows, summary=summary, manifest=manifest)
+    scene.update(root=str(root), rows=rows, summary=summary, manifest=manifest,
+                 rtk=_resolve_rtk(root, summary, manifest))
     return scene
 
 

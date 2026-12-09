@@ -48,10 +48,15 @@ class SceneTests(unittest.TestCase):
         app.processEvents()
         cls.temp.cleanup()
 
-    def test_portable_preview_keeps_nonconsecutive_ids_and_all_fields(self):
+    def test_bounded_preview_keeps_nonconsecutive_ids_and_rtk_fields(self):
         self.assertEqual(set(np.unique(self.scene["ids"])), {0, 7, 100003})
         self.assertLessEqual(len(self.scene["ids"]), 200_000)
-        self.assertEqual(len(self.scene["rows"][0]), 27)
+        self.assertLess(len(self.scene["ids"]), self.result["summary"]["source_points"])
+        self.assertEqual(len(self.scene["rows"][0]), 33)
+        self.assertEqual(self.scene["rows"][0]["RTK_CRS"], "EPSG:32650")
+        self.assertTrue(116.0 < float(self.scene["rows"][0]["Longitude_deg"]) < 116.5)
+        self.assertTrue(40.0 < float(self.scene["rows"][0]["Latitude_deg"]) < 40.5)
+        self.assertAlmostEqual(float(self.scene["rows"][0]["Z_Base_m"]), 90.0, delta=.5)
         self.assertEqual(fingerprint(self.source), self.original_hash)
 
     def test_full_instance_exports_preserve_original_records_and_metadata(self):
@@ -120,7 +125,31 @@ class SceneTests(unittest.TestCase):
         projected, _, _ = canvas._project(scene["xyz"])
         self.assertLess(projected[2, 1], projected[0, 1])
         self.assertEqual(canvas.pick_at(*projected[0]), 100003)
+        # Dragging right should move a front-facing point rightward; dragging down should move it downward.
+        front_pt = np.array([[0., 2., 0.]])
+        before_xy, _, _ = canvas._project(front_pt)
+        QTest.mousePress(canvas, Qt.LeftButton, pos=QPoint(100, 100))
+        from PyQt5.QtGui import QMouseEvent
+        from PyQt5.QtCore import QEvent
+        canvas.mouseMoveEvent(QMouseEvent(QEvent.MouseMove, QPoint(140, 100), Qt.LeftButton, Qt.LeftButton, Qt.NoModifier))
+        after_right_xy, _, _ = canvas._project(front_pt)
+        self.assertGreater(after_right_xy[0, 0], before_xy[0, 0])
+        canvas.mouseMoveEvent(QMouseEvent(QEvent.MouseMove, QPoint(140, 130), Qt.LeftButton, Qt.LeftButton, Qt.NoModifier))
+        after_down_xy, _, _ = canvas._project(front_pt)
+        self.assertGreater(after_down_xy[0, 1], after_right_xy[0, 1])
+        QTest.mouseRelease(canvas, Qt.LeftButton, pos=QPoint(140, 130))
+        canvas.edl = True
+        canvas.set_scene(self.scene)
+        canvas._render()
+        img_edl = canvas._image.copy()
+        canvas.edl = False
+        canvas._render()
+        img_flat = canvas._image.copy()
+        self.assertNotEqual(img_edl, img_flat)
+        canvas._timer.stop()
+        canvas._settle.stop()
         canvas.close()
+        app.processEvents()
 
     def test_click_table_inspector_isolation_and_export_work_together(self):
         window = ForestMetricsWindow(QSettings(str(self.root / "gui.ini"), QSettings.IniFormat))
@@ -140,6 +169,25 @@ class SceneTests(unittest.TestCase):
             QTest.mouseClick(canvas, Qt.LeftButton, pos=QPoint(int(x), int(y)))
             self.assertEqual(work.selected_id, 100003)
             self.assertAlmostEqual(float(work.detail_labels["DBH_cm"].text().split()[0]), 50., delta=.1)
+            self.assertIn("EPSG:32650", work.detail_labels["RTK_CRS"].text())
+            self.assertIn("° E", work.detail_labels["Longitude_deg"].text())
+            self.assertIn("° N", work.detail_labels["Latitude_deg"].text())
+            self.assertIn("m", work.detail_labels["Z_Base_m"].text())
+            self.assertIn("m", work.detail_labels["Z_Top_m"].text())
+            self.assertIn("预览抽样", work.summary.text())
+            work.copy_rtk_button.click()
+            self.assertIn("TreeID: 100003", QApplication.clipboard().text())
+            idx_4509 = work.rtk_crs_combo.findData("EPSG:4509")
+            self.assertGreater(idx_4509, 0)
+            work.rtk_crs_combo.setCurrentIndex(idx_4509)
+            self.assertIn("EPSG:4509", work.detail_labels["RTK_CRS"].text())
+            self.assertIn("° E", work.detail_labels["Longitude_deg"].text())
+            self.assertEqual(window.settings.value("metrics/fallback_crs"), "EPSG:4509")
+            idx_4498 = work.rtk_crs_combo.findData("EPSG:4498")
+            work.rtk_crs_combo.setCurrentIndex(idx_4498)
+            self.assertIn("超出该坐标系范围", work.detail_labels["Longitude_deg"].text())
+            work.rtk_crs_combo.setCurrentIndex(0)
+            self.assertIn("EPSG:32650", work.detail_labels["RTK_CRS"].text())
             self.assertEqual(work.table.item(work.table.currentRow(), 0).text(), "100003")
             work.isolate_button.click()
             wait_for(window)
@@ -159,6 +207,71 @@ class SceneTests(unittest.TestCase):
                 window.scene_worker.wait(30000)
                 app.processEvents()
             window.close()
+
+    def test_goslam_control_point_crs_detection_and_projection(self):
+        from PointCloud.forest_rtk import detect_crs, parse_control_point_file, project_to_lonlat
+        cp = self.root / "ControlPoint.txt"
+        cp.write_text(
+            "the  x, y and z is 455048.248 4388334.291 16.143 \n"
+            "the gps x, y and z is 3937.66801331 11628.58567828 16.14320000 \n"
+            "degree: 6\n"
+            "ellipsoid: cgcs2000\n",
+            encoding="utf-8",
+        )
+        parsed = parse_control_point_file(cp)
+        self.assertIsNotNone(parsed)
+        self.assertEqual(parsed["crs"], "EPSG:4509")
+        self.assertLess(parsed["control_point_error_m"], 0.01)
+        detected = detect_crs(self.root / "dummy.laz", header=None)
+        self.assertEqual(detected["crs"], "EPSG:4509")
+        self.assertEqual(detected["crs_source"], "control_point_txt")
+        lons, lats = project_to_lonlat([455048.248], [4388334.291], "EPSG:4509")
+        self.assertAlmostEqual(lons[0], 116 + 28.58567828 / 60.0, places=6)
+        self.assertAlmostEqual(lats[0], 39 + 37.66801331 / 60.0, places=6)
+        cp.unlink()
+
+    def test_missing_crs_prompts_user_and_persists_selected_fallback_crs(self):
+        # Create a LAS without any CRS VLR or ControlPoint.txt (like cropped GoSLAM LAZ).
+        with tempfile.TemporaryDirectory() as tmp:
+            no_crs_dir = Path(tmp)
+            src = laspy.read(self.source)
+            src.header.vlrs = laspy.vlrs.vlrlist.VLRList([v for v in src.header.vlrs if v.user_id != "LASF_Projection"])
+            src.header.global_encoding.wkt = False
+            no_crs_laz = no_crs_dir / "goslam_like.laz"
+            src.write(no_crs_laz)
+            res = run_metrics(no_crs_laz, no_crs_dir, coordinates_in_metres=True)
+            ini = str(no_crs_dir / "fallback.ini")
+            w1 = ForestMetricsWindow(QSettings(ini, QSettings.IniFormat))
+            try:
+                w1.open_result_directory(res["output_directory"])
+                wait_for(w1)
+                w1.workspace.select_tree(7)
+                self.assertIn("请在上方选择坐标系", w1.workspace.detail_labels["Longitude_deg"].text())
+                idx = w1.workspace.rtk_crs_combo.findData("EPSG:4509")
+                w1.workspace.rtk_crs_combo.setCurrentIndex(idx)
+                self.assertIn("° E", w1.workspace.detail_labels["Longitude_deg"].text())
+                self.assertIn("° N", w1.workspace.detail_labels["Latitude_deg"].text())
+            finally:
+                if w1.scene_worker is not None:
+                    w1.scene_worker.stop()
+                    w1.scene_worker.wait(30000)
+                w1.close()
+                app.processEvents()
+            w2 = ForestMetricsWindow(QSettings(ini, QSettings.IniFormat))
+            try:
+                w2.open_result_directory(res["output_directory"])
+                wait_for(w2)
+                w2.workspace.select_tree(7)
+                self.assertIn("EPSG:4509", w2.workspace.detail_labels["RTK_CRS"].text())
+                self.assertIn("已保存默认坐标系", w2.workspace.detail_labels["RTK_CRS_Source"].text())
+                self.assertIn("° E", w2.workspace.detail_labels["Longitude_deg"].text())
+                self.assertIn("° N", w2.workspace.detail_labels["Latitude_deg"].text())
+            finally:
+                if w2.scene_worker is not None:
+                    w2.scene_worker.stop()
+                    w2.scene_worker.wait(30000)
+                w2.close()
+                app.processEvents()
 
 
 if __name__ == "__main__":

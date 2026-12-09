@@ -188,14 +188,21 @@ def _digests(chunks, count, cancelled, notify):
 
 
 def export_training(source, output, format="txt", *, cancelled=lambda: False, notify=lambda data: None,
-                    chunk_size=CHUNK_SIZE):
-    """Export a completed forest job, or convert an intact training dataset.
+                    chunk_size=CHUNK_SIZE, model_options=None):
+    """Export a completed forest job, convert TXT/NumPy, or export an authoritative 3D model dataset.
 
     Output must be a new directory. Publication follows complete read-back checks;
     cancellation and failures discard only the private staging directory.
     """
+    from PointCloud.forest_model_datasets import MODEL_FORMAT_MAP, ModelExportOptions, export_model_dataset
+    if format in MODEL_FORMAT_MAP:
+        opts = model_options if model_options is not None else ModelExportOptions(model_format=format)
+        if opts.model_format != format:
+            from dataclasses import replace
+            opts = replace(opts, model_format=format)
+        return export_model_dataset(source, output, opts, cancelled=cancelled, notify=notify)
     if format not in FORMATS or chunk_size <= 0:
-        raise ValueError("训练格式应为 txt、numpy 或 both。")
+        raise ValueError("训练格式应为 txt、numpy、both 或支持的 3D 模型数据集格式。")
     source, output = Path(source).resolve(strict=True), Path(output).resolve()
     if output.exists():
         raise FileExistsError("输出目录已存在，请使用新的目录。")
